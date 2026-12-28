@@ -2,6 +2,7 @@ package app_test
 
 import (
 	"context"
+	"math"
 	"testing"
 
 	"github.com/rikiisworking/miner/internal/adapters/ocr"
@@ -22,14 +23,14 @@ func TestMapLinesToSentenceRegions_TwoSentences(t *testing.T) {
 	if got[0].Text != sents[0] || got[1].Text != sents[1] {
 		t.Fatalf("texts=%q %q", got[0].Text, got[1].Text)
 	}
-	if got[0].X < 0.04 || got[0].X > 0.06 {
-		t.Fatalf("x0=%v", got[0].X)
+	if got[0].Boxes[0].X < 0.04 || got[0].Boxes[0].X > 0.06 {
+		t.Fatalf("x0=%v", got[0].Boxes[0].X)
 	}
-	if got[0].W < 0.45 || got[0].W > 0.55 {
-		t.Fatalf("w0=%v", got[0].W)
+	if got[0].Boxes[0].W < 0.45 || got[0].Boxes[0].W > 0.55 {
+		t.Fatalf("w0=%v", got[0].Boxes[0].W)
 	}
-	if got[1].Y < 0.25 || got[1].Y > 0.35 {
-		t.Fatalf("y1=%v", got[1].Y)
+	if got[1].Boxes[0].Y < 0.25 || got[1].Boxes[0].Y > 0.35 {
+		t.Fatalf("y1=%v", got[1].Boxes[0].Y)
 	}
 }
 
@@ -48,7 +49,7 @@ func TestMapLinesToSentenceRegions_EmptyWithoutGeometry(t *testing.T) {
 	}
 }
 
-func TestMapLinesToSentenceRegions_MultiLineSentence_UnionsBoxes(t *testing.T) {
+func TestMapLinesToSentenceRegions_MultiLineSentence_OneBoxPerLine(t *testing.T) {
 	lines := []ports.OcrLine{
 		{Text: "病院に", X: 10, Y: 10, W: 40, H: 20},
 		{Text: "行った。", X: 10, Y: 40, W: 50, H: 20},
@@ -57,15 +58,35 @@ func TestMapLinesToSentenceRegions_MultiLineSentence_UnionsBoxes(t *testing.T) {
 	if len(got) != 1 {
 		t.Fatalf("regions=%+v want 1", got)
 	}
-	// Union: x=10..60, y=10..60 → w=50, h=50
-	if got[0].X < 0.09 || got[0].X > 0.11 {
-		t.Fatalf("x=%v", got[0].X)
+	want := []app.Box{{X: .1, Y: .1, W: .4, H: .2}, {X: .1, Y: .4, W: .5, H: .2}}
+	assertBoxes(t, got[0].Boxes, want)
+}
+
+// Two vertical columns of ten glyphs, read right to left. The first sentence ends
+// six glyphs down the first column, where the second begins.
+func TestMapLinesToSentenceRegions_VerticalText_CutsColumnsMidway(t *testing.T) {
+	lines := []ports.OcrLine{
+		{Text: "本を閉じた。彼は布団", X: 80, Y: 0, W: 10, H: 100},
+		{Text: "の中にいる。", X: 60, Y: 0, W: 10, H: 60},
 	}
-	if got[0].W < 0.49 || got[0].W > 0.51 {
-		t.Fatalf("w=%v", got[0].W)
+	got := app.MapLinesToSentenceRegions(lines, []string{"本を閉じた。", "彼は布団の中にいる。"}, 100, 100)
+	if len(got) != 2 {
+		t.Fatalf("regions=%+v want 2", got)
 	}
-	if got[0].H < 0.49 || got[0].H > 0.51 {
-		t.Fatalf("h=%v", got[0].H)
+	assertBoxes(t, got[0].Boxes, []app.Box{{X: .8, Y: 0, W: .1, H: .6}})
+	assertBoxes(t, got[1].Boxes, []app.Box{{X: .8, Y: .6, W: .1, H: .4}, {X: .6, Y: 0, W: .1, H: .6}})
+}
+
+func assertBoxes(t *testing.T, got, want []app.Box) {
+	t.Helper()
+	near := func(a, b float64) bool { return math.Abs(a-b) < 1e-9 }
+	ok := len(got) == len(want)
+	for i := 0; ok && i < len(want); i++ {
+		g, w := got[i], want[i]
+		ok = near(g.X, w.X) && near(g.Y, w.Y) && near(g.W, w.W) && near(g.H, w.H)
+	}
+	if !ok {
+		t.Fatalf("boxes=%+v want %+v", got, want)
 	}
 }
 

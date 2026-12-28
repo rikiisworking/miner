@@ -1,8 +1,8 @@
 package app_test
 
 import (
-	"errors"
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/rikiisworking/miner/internal/adapters/analyzer"
@@ -80,26 +80,6 @@ func TestSplitSentences_NewlinesCollapsedIntoCandidates(t *testing.T) {
 	}
 }
 
-func TestProposeSentences_DoesNotWriteQueue(t *testing.T) {
-	q := queuestore.NewMem()
-	m := newAppWithQueue(t, nil, q)
-
-	cands, err := m.ProposeSentences("病院に行った。今日は雨だ。")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(cands) != 2 {
-		t.Fatalf("candidates=%#v", cands)
-	}
-	list, err := m.ListQueue()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(list) != 0 {
-		t.Fatalf("propose must not write queue; got %d", len(list))
-	}
-}
-
 func TestSelectCandidate_Analyze_DoesNotCreateQueueUntilUnknown(t *testing.T) {
 	sentence := "私は本を読む。"
 	tokens := []ports.Token{
@@ -114,10 +94,7 @@ func TestSelectCandidate_Analyze_DoesNotCreateQueueUntilUnknown(t *testing.T) {
 	m := newAppWithQueue(t, analyzer.Stub{ByText: map[string][]ports.Token{sentence: tokens}}, q)
 
 	page := "病院に行った。" + sentence
-	cands, err := m.ProposeSentences(page)
-	if err != nil {
-		t.Fatal(err)
-	}
+	cands := app.SplitSentences(page)
 	if len(cands) < 2 {
 		t.Fatalf("cands=%#v", cands)
 	}
@@ -182,14 +159,6 @@ func TestEditWorkingSentence_ReAnalyze_NewTokens(t *testing.T) {
 	}
 }
 
-func TestProposeSentences_EmptyReturnsErrEmptyPage(t *testing.T) {
-	m := newApp(t, nil)
-	_, err := m.ProposeSentences("   ")
-	if !errors.Is(err, app.ErrEmptyPage) {
-		t.Fatalf("got %v want ErrEmptyPage", err)
-	}
-}
-
 func TestSplitSentences_ConsecutiveTerminators_NoEmptyCandidates(t *testing.T) {
 	for _, in := range []string{"。。！", "A。。B。"} {
 		got := app.SplitSentences(in)
@@ -202,5 +171,40 @@ func TestSplitSentences_ConsecutiveTerminators_NoEmptyCandidates(t *testing.T) {
 	got := app.SplitSentences("A。。B。")
 	if len(got) < 2 {
 		t.Fatalf("got %#v", got)
+	}
+}
+
+// Words wrap from one printed column to the next. Left broken, 布団 (futon) would
+// be mined as 布 (cloth) and 団 (group).
+func TestSplitSentences_RejoinsWordsWrappedAcrossLines(t *testing.T) {
+	got := app.SplitSentences("彼は布\n団の中で目を開けた。昨日の出\n来事だ。")
+	want := []string{"彼は布団の中で目を開けた。", "昨日の出来事だ。"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %#v want %#v", got, want)
+	}
+}
+
+func TestSplitSentences_KeepsSpaceBetweenWrappedLatinWords(t *testing.T) {
+	got := app.SplitSentences("He closed\nthe book!")
+	want := []string{"He closed the book!"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %#v want %#v", got, want)
+	}
+}
+
+func TestSplitSentences_ClosingBracketsStayWithTheirSentence(t *testing.T) {
+	got := app.SplitSentences("「行くの。」彼は言った。『え！？』本当に。")
+	want := []string{"「行くの。」", "彼は言った。", "『え！？』", "本当に。"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %#v want %#v", got, want)
+	}
+}
+
+func TestSplitSentences_ChangeOfSpeaker(t *testing.T) {
+	t.Parallel()
+	got := app.SplitSentences("「行こう」\n「うん」\n『早\nく』\nと彼は言った。")
+	want := []string{"「行こう」", "「うん」", "『早く』と彼は言った。"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("got %q want %q", got, want)
 	}
 }

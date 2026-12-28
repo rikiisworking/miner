@@ -11,8 +11,8 @@ import (
 	"github.com/rikiisworking/miner/internal/ports"
 )
 
-// File is a JSON-file QueueStore. Survives process restart; process-safe via mutex.
-// Not multi-process safe beyond atomic rename of the data file.
+// File is a JSON-file QueueStore that survives restarts. A mutex serializes use
+// within one process; two processes must not share a file.
 type File struct {
 	path string
 	mu   sync.Mutex
@@ -130,9 +130,25 @@ func (f *File) save(doc fileDoc) error {
 	if err != nil {
 		return err
 	}
+	// Write, sync, rename: a crash or power cut leaves the old queue or the new
+	// one, never a truncated file.
 	tmp := f.path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+	if err := writeSynced(tmp, data); err != nil {
 		return err
 	}
 	return os.Rename(tmp, f.path)
+}
+
+func writeSynced(path string, data []byte) error {
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err = file.Write(data); err == nil {
+		err = file.Sync()
+	}
+	if cerr := file.Close(); err == nil {
+		err = cerr
+	}
+	return err
 }

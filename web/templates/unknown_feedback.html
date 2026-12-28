@@ -1,15 +1,11 @@
 {{define "unknown_feedback"}}
 {{if .Error}}
-<div class="error" data-testid="unknown-error" role="alert">{{.Error}}</div>
+<p class="alert" data-testid="unknown-error" role="alert">{{.Error}}</p>
 {{else}}
   {{if .Duplicate}}
-  <div class="feedback feedback-dup" data-testid="unknown-feedback" data-status="duplicate" role="status" aria-live="polite">
-    Already saved: {{.Surface}} (no duplicate added)
-  </div>
+  <p data-testid="unknown-feedback" data-status="duplicate"><span lang="ja">{{.Surface}}</span> was already saved.</p>
   {{else}}
-  <div class="feedback feedback-ok" data-testid="unknown-feedback" data-status="saved" role="status" aria-live="polite">
-    Saved unknown: {{.Surface}}
-  </div>
+  <p data-testid="unknown-feedback" data-status="saved">Saved <span lang="ja">{{.Surface}}</span>.</p>
   {{end}}
   {{/* OOB update entry_id so next taps append to the same entry */}}
   <input type="hidden" name="entry_id" id="entry_id" value="{{.EntryID}}" data-testid="entry-id" hx-swap-oob="true">

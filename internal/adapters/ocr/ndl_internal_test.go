@@ -3,6 +3,7 @@ package ocr
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -70,13 +71,16 @@ func TestFindDefaultWorker(t *testing.T) {
 	}
 }
 
-func TestBytesBuffer(t *testing.T) {
-	var b bytesBuffer
-	n, err := b.Write([]byte("stderr-line"))
-	if err != nil || n != 11 {
+func TestTailBuffer_KeepsOnlyRecentOutput(t *testing.T) {
+	var b tailBuffer
+	if n, err := b.Write([]byte(strings.Repeat("x", 3*tailBytes))); err != nil || n != 3*tailBytes {
 		t.Fatalf("write: n=%d err=%v", n, err)
 	}
-	if b.String() != "stderr-line" {
-		t.Fatalf("string: %q", b.String())
+	if _, err := b.Write([]byte("last words")); err != nil {
+		t.Fatal(err)
+	}
+	got := b.String()
+	if len(got) != tailBytes || !strings.HasSuffix(got, "last words") {
+		t.Fatalf("len=%d suffix=%q", len(got), got[len(got)-20:])
 	}
 }

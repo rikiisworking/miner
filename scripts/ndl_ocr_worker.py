@@ -3,7 +3,8 @@
 
 Protocol (line-oriented JSON on stdin/stdout):
   → {"id":"1","image_path":"/path/to.png"}
-  ← {"id":"1","ok":true,"text":"..."}
+  ← {"id":"1","ok":true,"text":"...","img_width":1080,"img_height":1520,
+     "lines":[{"text":"...","x":0,"y":0,"w":0,"h":0}]}
   ← {"id":"1","ok":false,"error":"..."}
 
 On startup, after models load:
@@ -114,14 +115,16 @@ def _load_engine(src: Path):
 
 
 def _recognize(engine, image_path: str) -> dict:
-    from PIL import Image
+    from PIL import Image, ImageOps
     import numpy as np
 
     path = Path(image_path)
     if not path.is_file():
         raise FileNotFoundError(f"image not found: {image_path}")
 
-    pil_image = Image.open(path).convert("RGB")
+    # Phones store photos sideways and record the rotation in EXIF. Browsers apply
+    # it when displaying, so apply it here too or the line boxes will not match.
+    pil_image = ImageOps.exif_transpose(Image.open(path)).convert("RGB")
     img = np.array(pil_image)
     out_dir = tempfile.mkdtemp(prefix="miner-ndl-")
     try:

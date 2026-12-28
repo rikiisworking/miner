@@ -1,84 +1,44 @@
 {{define "queue"}}<!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>Queue · miner</title>
-  <style>
-    :root { color-scheme: light dark; font-family: system-ui, sans-serif; }
-    body { margin: 0; padding: 1rem; max-width: 32rem; margin-inline: auto; line-height: 1.4; }
-    h1 { font-size: 1.25rem; margin: 0 0 0.5rem; }
-    h2 { font-size: 1.05rem; margin: 0 0 0.35rem; }
-    .muted { opacity: 0.75; font-size: 0.95rem; }
-    .empty-state {
-      margin: 1.25rem 0; padding: 1rem; border-radius: 0.5rem;
-      border: 1px dashed #8886; font-size: 1.05rem; line-height: 1.45;
-    }
-    nav { margin-bottom: 1rem; display: flex; gap: 1rem; }
-    nav a { color: inherit; font-weight: 600; }
-    .actions {
-      display: flex; flex-direction: column; gap: 0.5rem; margin: 1rem 0;
-    }
-    .actions a, .actions button {
-      display: block; width: 100%; box-sizing: border-box; font-size: 1.1rem;
-      padding: 0.85rem 1rem; border-radius: 0.5rem; border: 0; font-weight: 600;
-      text-align: center; text-decoration: none; cursor: pointer;
-    }
-    .actions a.export {
-      background: #1a5fb4; color: #fff;
-    }
-    .actions button.clear {
-      background: transparent; color: inherit; border: 1px solid #8886;
-    }
-    .actions button.clear:disabled {
-      opacity: 0.45; cursor: not-allowed; pointer-events: none;
-    }
-    .entry {
-      border: 1px solid #8884; border-radius: 0.5rem; padding: 0.85rem 0.75rem;
-      margin: 0.75rem 0;
-    }
-    .entry .sentence { font-size: 1.1rem; margin: 0 0 0.5rem; word-break: break-word; }
-    .unknowns { list-style: disc; padding-left: 1.25rem; margin: 0; }
-    .unknowns li { margin: 0.25rem 0; font-size: 1.05rem; min-height: 1.75rem; }
-  </style>
+  {{template "head" "Saved words · miner"}}
+  <script src="/static/queue.js" defer></script>
 </head>
 <body>
-<main data-testid="queue-page">
-  <nav>
-    <a href="/home" data-testid="nav-home">Home</a>
-    <a href="/queue" data-testid="nav-queue" aria-current="page">Queue</a>
-  </nav>
-  <h1>Queue</h1>
-  <div class="actions" data-testid="queue-actions">
-    <a href="/export" class="export" data-testid="export-markdown">Export Markdown</a>
-    <form method="post" action="/queue/clear" data-testid="clear-all-form">
-      {{if .Entries}}
-      <button type="submit" class="clear" data-testid="clear-all"
-              onclick="return confirm('Clear all {{len .Entries}} entr{{if eq (len .Entries) 1}}y{{else}}ies{{end}}?')">
-        Clear all
-      </button>
-      {{else}}
-      <button type="submit" class="clear" data-testid="clear-all" disabled>Clear all</button>
-      {{end}}
-    </form>
+<main class="screen" data-testid="queue-page">
+  <div class="topline">
+    {{template "brand"}}
+    <a href="/capture" data-testid="nav-capture">Read a page</a>
   </div>
-  {{if not .Entries}}
-  <p class="empty-state muted" data-testid="queue-empty">
-    Queue is empty. Take a photo, pick a sentence, then tap a content word to save an unknown.
-  </p>
-  {{else}}
-  <p class="muted" data-testid="queue-count">{{len .Entries}} entr{{if eq (len .Entries) 1}}y{{else}}ies{{end}}</p>
+  {{if .Entries}}
+  <div>
+    <h1 class="title">Saved words</h1>
+    <p class="muted" data-testid="queue-count">From {{len .Entries}} {{plural (len .Entries) "sentence" "sentences"}}</p>
+  </div>
+  <a href="/export" class="btn btn-primary" data-testid="export-markdown">Export as Markdown</a>
   <div data-testid="queue-list">
     {{- range .Entries}}
     <article class="entry" data-testid="queue-entry" data-entry-id="{{.ID}}">
-      <p class="sentence" lang="ja" data-testid="queue-sentence">{{.Sentence}}</p>
-      <ul class="unknowns" data-testid="queue-unknowns">
+      <p class="sentence" lang="ja" data-testid="queue-sentence">
+        {{- range highlight .Sentence .Unknowns}}{{if .Marked}}<mark>{{.Text}}</mark>{{else}}{{.Text}}{{end}}{{end -}}
+      </p>
+      <ul data-testid="queue-unknowns">
         {{- range .Unknowns}}
-        <li data-testid="queue-unknown" data-surface="{{.}}">{{.}}</li>
+        <li lang="ja" data-testid="queue-unknown" data-surface="{{.}}">{{.}}</li>
         {{- end}}
       </ul>
     </article>
     {{- end}}
+  </div>
+  <form method="post" action="/queue/clear" data-testid="clear-all-form"
+        data-confirm="Clear all {{len .Entries}} {{plural (len .Entries) "sentence" "sentences"}}? This can’t be undone.">
+    <button type="submit" class="btn btn-danger" data-testid="clear-all">Clear all</button>
+  </form>
+  {{else}}
+  <div class="empty" data-testid="queue-empty">
+    <h1 class="title">No saved words yet</h1>
+    <p class="muted">Photograph a page, tap a sentence, then tap the words you don’t know.</p>
+    <a href="/capture" class="btn btn-primary">Read a page</a>
   </div>
   {{end}}
 </main>

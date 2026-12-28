@@ -1,23 +1,23 @@
 {{define "analyze_result"}}
 {{if .Error}}
-<div class="error" data-testid="analyze-error" role="alert">{{.Error}}</div>
+<p class="alert" data-testid="analyze-error" role="alert">{{.Error}}</p>
 {{else}}
 <div data-testid="analyze-success" id="analyze-success">
   <p class="furigana" data-testid="furigana-sentence" lang="ja">
     {{- range .Tokens -}}
-      {{- if .Reading -}}
-        <ruby data-testid="ruby-token">{{.Surface}}<rt>{{.Reading}}</rt></ruby>
-      {{- else -}}
-        <span data-testid="plain-token">{{.Surface}}</span>
-      {{- end -}}
+      <span data-token="{{.Surface}}">
+        {{- range furigana .Surface .Reading -}}
+          {{- if .Ruby}}<ruby data-testid="ruby-token">{{.Base}}<rt>{{.Ruby}}</rt></ruby>{{else}}{{.Base}}{{end -}}
+        {{- end -}}
+      </span>
     {{- end -}}
   </p>
   {{/* pass_id binds first-tap create; entry_id filled after first save (OOB) */}}
   <input type="hidden" name="pass_id" id="pass_id" value="{{.PassID}}" data-testid="pass-id">
   <input type="hidden" name="entry_id" id="entry_id" value="{{.EntryID}}" data-testid="entry-id">
-  <div id="unknown-feedback" data-testid="unknown-feedback-slot" aria-live="polite"></div>
-  <h2>Content words</h2>
-  <ul class="content-list" data-testid="content-words">
+  {{if .ContentWords}}
+  <h2 class="words-head">Tap the words you don’t know</h2>
+  <ul class="words" data-testid="content-words">
     {{- range .ContentWords}}
     <li data-testid="content-word" data-surface="{{.Surface}}">
       <form method="post" action="/unknowns"
@@ -25,19 +25,21 @@
             hx-target="#unknown-feedback"
             hx-swap="innerHTML"
             hx-include="#entry_id, #pass_id"
-            hx-sync="#analyze-success:queue">
+            hx-sync="#analyze-success:queue all">
         <input type="hidden" name="sentence" value="{{$.Sentence}}">
         <input type="hidden" name="surface" value="{{.Surface}}">
-        <button type="submit" class="content-word-btn" data-testid="mark-unknown" data-surface="{{.Surface}}">
-          <span class="surface">{{.Surface}}</span>
-          {{- if .Reading}}<span class="reading" data-testid="content-reading">{{.Reading}}</span>{{end}}
+        <button type="submit" class="word" data-testid="mark-unknown" data-surface="{{.Surface}}">
+          <span class="surface" lang="ja">{{.Surface}}</span>
+          {{- if .Reading}}<span class="reading" lang="ja" data-testid="content-reading">{{.Reading}}</span>{{end}}
         </button>
       </form>
     </li>
-    {{- else}}
-    <li class="muted" data-testid="content-words-empty">No content words found.</li>
     {{- end}}
   </ul>
+  {{else}}
+  <p class="muted" data-testid="content-words-empty">This sentence has no kanji words to save.</p>
+  {{end}}
+  <div id="unknown-feedback" class="feedback" data-testid="unknown-feedback-slot" aria-live="polite"></div>
 </div>
 {{end}}
 {{end}}

@@ -164,7 +164,7 @@ func TestAnalyzeSentence_ContentWordFilter_KanjiOnly(t *testing.T) {
 	tokens := []ports.Token{
 		{Surface: "私", Reading: "わたし", Content: true},
 		{Surface: "は", Reading: "", Content: false},
-		{Surface: "きれい", Reading: "きれい", Content: true},   // pure hiragana
+		{Surface: "きれい", Reading: "きれい", Content: true}, // pure hiragana
 		{Surface: "な", Reading: "", Content: false},
 		{Surface: "テレビ", Reading: "テレビ", Content: true}, // pure katakana
 		{Surface: "を", Reading: "", Content: false},

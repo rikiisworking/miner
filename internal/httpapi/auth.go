@@ -15,51 +15,47 @@ func (s *Server) handleIndex(c *fiber.Ctx) error {
 		return err
 	}
 	if ok {
-		return s.render(c, "home", nil)
+		return s.handleHome(c)
 	}
-	return s.render(c, "pin", map[string]any{"Error": ""})
+	return s.renderPIN(c, "")
+}
+
+func (s *Server) renderPIN(c *fiber.Ctx, problem string) error {
+	return s.render(c, "pin", map[string]any{"Error": problem, "Demo": s.demo})
 }
 
 func (s *Server) handleUnlock(c *fiber.Ctx) error {
 	ip := c.IP()
-	if !s.unlockAllowed(ip) {
+	if !s.unlocks.allowed(ip) {
 		c.Status(fiber.StatusTooManyRequests)
-		return s.render(c, "pin", map[string]any{
-			"Error": "Too many PIN attempts. Wait a minute and try again.",
-		})
+		return s.renderPIN(c, "Too many PIN attempts. Wait a minute and try again.")
 	}
 
 	pin := c.FormValue("pin")
 	if err := s.mining.Unlock(pin); err != nil {
 		if errors.Is(err, app.ErrInvalidPIN) {
-			s.recordUnlockFail(ip)
+			s.unlocks.fail(ip)
 			c.Status(fiber.StatusUnauthorized)
-			return s.render(c, "pin", map[string]any{
-				"Error": "Incorrect PIN. Try again.",
-			})
+			return s.renderPIN(c, "Incorrect PIN. Try again.")
 		}
 		return err
 	}
-	s.clearUnlockFails(ip)
+	s.unlocks.reset(ip)
 
 	sess, err := s.store.Get(c)
 	if err != nil {
+		return err
+	}
+	// A fresh id on privilege change, so an id planted beforehand is worthless.
+	if err := sess.Regenerate(); err != nil {
 		return err
 	}
 	sess.Set(sessionKeyAuth, true)
 	if err := sess.Save(); err != nil {
 		return err
 	}
-
-	return s.render(c, "home", nil)
-}
-
-func (s *Server) handleHome(c *fiber.Ctx) error {
-	return s.render(c, "home", nil)
-}
-
-func (s *Server) handleCapture(c *fiber.Ctx) error {
-	return s.render(c, "capture", nil)
+	// Redirect so that refreshing the next page does not resubmit the PIN.
+	return c.Redirect("/home", fiber.StatusSeeOther)
 }
 
 func (s *Server) requireAuth(c *fiber.Ctx) error {
@@ -74,14 +70,12 @@ func (s *Server) requireAuth(c *fiber.Ctx) error {
 			return s.renderHTMXError(c, fiber.StatusUnauthorized, msgSessionRequired)
 		}
 		if wantsJSON(c) {
-			return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{"error": msgSessionRequired})
+			return s.jsonError(c, fiber.StatusUnauthorized, msgSessionRequired)
 		}
 		accept := c.Get("Accept")
 		if accept == "" || strings.Contains(accept, "text/html") {
 			c.Status(fiber.StatusUnauthorized)
-			return s.render(c, "pin", map[string]any{
-				"Error": msgSessionRequired,
-			})
+			return s.renderPIN(c, msgSessionRequired)
 		}
 		return c.SendStatus(fiber.StatusUnauthorized)
 	}

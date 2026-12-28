@@ -6,7 +6,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -24,7 +23,7 @@ func TestNDL_EmptyImage(t *testing.T) {
 }
 
 func TestNDL_NotFound_MissingRoot(t *testing.T) {
-	_, err := ocr.NewNDL(ocr.NDLConfig{
+	_, err := ocr.NewNDL(t.Context(), ocr.NDLConfig{
 		Python: "python3",
 		Worker: fakeWorkerPath(t, fakeWorkerOK),
 		Root:   filepath.Join(t.TempDir(), "no-such-root"),
@@ -59,42 +58,76 @@ func TestNDL_FakeWorker_Error(t *testing.T) {
 	}
 }
 
-func TestNDL_Cancel(t *testing.T) {
-	// Slow fake: sleep before responding so cancel can win.
-	eng := newFakeNDL(t, fakeWorkerSlow)
+// A page that never finishes must not hold the caller past its deadline, and the
+// engine must recover for the next page.
+func TestNDL_Cancel_InterruptsStuckWorker(t *testing.T) {
+	eng := newFakeNDL(t, fakeWorkerStuckOnce)
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
+
+	start := time.Now()
 	_, err := eng.Recognize(ctx, png1x1())
-	if err == nil {
-		t.Fatal("expected cancel/deadline")
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("got %v want DeadlineExceeded", err)
 	}
-	// After join-on-cancel fix, cancel path must surface context error (not
-	// the late worker success). Worker may still finish after cancel.
-	if !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled) {
-		t.Fatalf("got %v want context deadline/canceled", err)
+	if took := time.Since(start); took > 5*time.Second {
+		t.Fatalf("cancel took %v; it waited for the worker", took)
 	}
 
-	// Critical: after cancel returns, mutex must be free so a second Recognize
-	// does not hang (P0: early return left recognizePath holding n.mu).
+	got, err := eng.Recognize(context.Background(), png1x1())
+	if err != nil {
+		t.Fatalf("after cancel: %v", err)
+	}
+	if got.Text != "recovered" {
+		t.Fatalf("got %q", got.Text)
+	}
+}
+
+func TestNDL_Close_InterruptsRequestInFlight(t *testing.T) {
+	eng := newFakeNDL(t, fakeWorkerStuckOnce)
 	done := make(chan error, 1)
 	go func() {
 		_, err := eng.Recognize(context.Background(), png1x1())
 		done <- err
 	}()
+	time.Sleep(100 * time.Millisecond)
+	if err := eng.Close(); err != nil {
+		t.Fatal(err)
+	}
 	select {
 	case err := <-done:
-		if err != nil {
-			t.Fatalf("second Recognize after cancel: %v", err)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("got %v want Canceled", err)
 		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("second Recognize after cancel hung (mutex not released?)")
+	case <-time.After(5 * time.Second):
+		t.Fatal("Close left the request hanging")
+	}
+	if _, err := eng.Recognize(context.Background(), png1x1()); !errors.Is(err, context.Canceled) {
+		t.Fatalf("closed engine: got %v want Canceled", err)
+	}
+}
+
+// The worker prints nothing at all, so the timeout has to interrupt a silent pipe.
+func TestNDL_ReadyTimeout_SilentWorker(t *testing.T) {
+	start := time.Now()
+	_, err := ocr.NewNDL(t.Context(), ocr.NDLConfig{
+		Python:       pythonForFake(t),
+		Worker:       fakeWorkerPath(t, fakeWorkerSilent),
+		Root:         fakeRoot(t),
+		ReadyTimeout: 200 * time.Millisecond,
+	})
+	if !errors.Is(err, ocr.ErrWorkerNotReady) {
+		t.Fatalf("got %v want ErrWorkerNotReady", err)
+	}
+	if took := time.Since(start); took > 5*time.Second {
+		t.Fatalf("timeout took %v", took)
 	}
 }
 
 func TestNDL_NilAndCanceledContext(t *testing.T) {
 	eng := newFakeNDL(t, fakeWorkerOK)
 	// nil ctx treated as Background
-	text, err := eng.Recognize(nil, png1x1()) //nolint:staticcheck // intentional nil ctx
+	text, err := eng.Recognize(nil, png1x1()) //lint:ignore SA1012 nil ctx is part of the contract
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -176,8 +209,6 @@ func TestNDL_WorkerRestartAfterExit(t *testing.T) {
 	if text.Text != "once" {
 		t.Fatalf("first text %q", text)
 	}
-	// Give process a moment to die so next write fails and triggers restart.
-	time.Sleep(50 * time.Millisecond)
 	text, err = eng.Recognize(context.Background(), png1x1())
 	if err != nil {
 		t.Fatalf("second after restart: %v", err)
@@ -190,7 +221,7 @@ func TestNDL_WorkerRestartAfterExit(t *testing.T) {
 func TestNDL_ReadyTimeout(t *testing.T) {
 	root := fakeRoot(t)
 	worker := fakeWorkerPath(t, fakeWorkerNeverReady)
-	_, err := ocr.NewNDL(ocr.NDLConfig{
+	_, err := ocr.NewNDL(t.Context(), ocr.NDLConfig{
 		Python:       pythonForFake(t),
 		Worker:       worker,
 		Root:         root,
@@ -207,7 +238,7 @@ func TestNDL_ReadyTimeout(t *testing.T) {
 func TestNDL_WorkerExitsBeforeReady(t *testing.T) {
 	root := fakeRoot(t)
 	worker := fakeWorkerPath(t, fakeWorkerExitImmediate)
-	_, err := ocr.NewNDL(ocr.NDLConfig{
+	_, err := ocr.NewNDL(t.Context(), ocr.NDLConfig{
 		Python:       pythonForFake(t),
 		Worker:       worker,
 		Root:         root,
@@ -223,7 +254,7 @@ func TestNDL_WorkerExitsBeforeReady(t *testing.T) {
 
 func TestNDL_NotFound_MissingWorker(t *testing.T) {
 	root := fakeRoot(t)
-	_, err := ocr.NewNDL(ocr.NDLConfig{
+	_, err := ocr.NewNDL(t.Context(), ocr.NDLConfig{
 		Python: pythonForFake(t),
 		Worker: filepath.Join(t.TempDir(), "no-worker.py"),
 		Root:   root,
@@ -236,7 +267,7 @@ func TestNDL_NotFound_MissingWorker(t *testing.T) {
 func TestNDL_NotFound_BadPython(t *testing.T) {
 	root := fakeRoot(t)
 	worker := fakeWorkerPath(t, fakeWorkerOK)
-	_, err := ocr.NewNDL(ocr.NDLConfig{
+	_, err := ocr.NewNDL(t.Context(), ocr.NDLConfig{
 		Python: filepath.Join(t.TempDir(), "no-such-python"),
 		Worker: worker,
 		Root:   root,
@@ -249,7 +280,7 @@ func TestNDL_NotFound_BadPython(t *testing.T) {
 func TestNDL_NotFound_PythonNameNotOnPATH(t *testing.T) {
 	root := fakeRoot(t)
 	worker := fakeWorkerPath(t, fakeWorkerOK)
-	_, err := ocr.NewNDL(ocr.NDLConfig{
+	_, err := ocr.NewNDL(t.Context(), ocr.NDLConfig{
 		Python: "python3-miner-definitely-not-installed-xyz",
 		Worker: worker,
 		Root:   root,
@@ -260,7 +291,7 @@ func TestNDL_NotFound_PythonNameNotOnPATH(t *testing.T) {
 }
 
 func TestNDL_NotFound_EmptyRoot(t *testing.T) {
-	_, err := ocr.NewNDL(ocr.NDLConfig{
+	_, err := ocr.NewNDL(t.Context(), ocr.NDLConfig{
 		Python: pythonForFake(t),
 		Worker: fakeWorkerPath(t, fakeWorkerOK),
 		Root:   "",
@@ -272,7 +303,7 @@ func TestNDL_NotFound_EmptyRoot(t *testing.T) {
 
 func TestNDL_NotFound_WorkerIsDir(t *testing.T) {
 	root := fakeRoot(t)
-	_, err := ocr.NewNDL(ocr.NDLConfig{
+	_, err := ocr.NewNDL(t.Context(), ocr.NDLConfig{
 		Python: pythonForFake(t),
 		Worker: t.TempDir(),
 		Root:   root,
@@ -312,7 +343,7 @@ for line in sys.stdin:
 	}
 	t.Cleanup(func() { _ = os.Chdir(wd) })
 
-	eng, err := ocr.NewNDL(ocr.NDLConfig{
+	eng, err := ocr.NewNDL(t.Context(), ocr.NDLConfig{
 		Python:       pythonForFake(t),
 		Worker:       "", // discover
 		Root:         root,
@@ -334,7 +365,7 @@ for line in sys.stdin:
 func TestNDL_EnableTCY_Constructs(t *testing.T) {
 	root := fakeRoot(t)
 	worker := fakeWorkerPath(t, fakeWorkerOK)
-	eng, err := ocr.NewNDL(ocr.NDLConfig{
+	eng, err := ocr.NewNDL(t.Context(), ocr.NDLConfig{
 		Python:       pythonForFake(t),
 		Worker:       worker,
 		Root:         root,
@@ -355,7 +386,7 @@ func TestNewNDLFromEnv_Missing(t *testing.T) {
 	t.Setenv("MINER_NDL_ROOT", "")
 	t.Setenv("MINER_NDL_WORKER", "")
 	t.Setenv("MINER_NDL_PYTHON", "")
-	_, err := ocr.NewNDLFromEnv()
+	_, err := ocr.NewNDLFromEnv(t.Context())
 	if err == nil {
 		t.Fatal("expected error")
 	}
@@ -372,7 +403,7 @@ func TestNewNDLFromEnv_WithFake(t *testing.T) {
 	t.Setenv("MINER_NDL_PYTHON", pythonForFake(t))
 	t.Setenv("MINER_NDL_DEVICE", "cpu")
 	t.Setenv("MINER_NDL_ENABLE_TCY", "1")
-	eng, err := ocr.NewNDLFromEnv()
+	eng, err := ocr.NewNDLFromEnv(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -620,7 +651,8 @@ const (
 	fakeWorkerOK            = "ok"
 	fakeWorkerFail          = "fail"
 	fakeWorkerFailEmpty     = "fail-empty"
-	fakeWorkerSlow          = "slow"
+	fakeWorkerStuckOnce     = "stuck-once"
+	fakeWorkerSilent        = "silent"
 	fakeWorkerNoise         = "noise"
 	fakeWorkerStaleID       = "stale-id"
 	fakeWorkerExitOnReq     = "exit-on-req"
@@ -645,7 +677,7 @@ func newFakeNDL(t *testing.T, mode string) *ocr.NDL {
 	t.Helper()
 	root := fakeRoot(t)
 	worker := fakeWorkerPath(t, mode)
-	eng, err := ocr.NewNDL(ocr.NDLConfig{
+	eng, err := ocr.NewNDL(t.Context(), ocr.NDLConfig{
 		Python:       pythonForFake(t),
 		Worker:       worker,
 		Root:         root,
@@ -660,7 +692,7 @@ func newFakeNDL(t *testing.T, mode string) *ocr.NDL {
 
 func newRealNDL(t *testing.T) *ocr.NDL {
 	t.Helper()
-	eng, err := ocr.NewNDLFromEnv()
+	eng, err := ocr.NewNDLFromEnv(t.Context())
 	if err != nil {
 		t.Skipf("NDLOCR-Lite not configured: %v", err)
 	}
@@ -706,16 +738,25 @@ for line in sys.stdin:
     req=json.loads(line)
     print(json.dumps({"id": req.get("id",""), "ok": False}), flush=True)
 `
-	case fakeWorkerSlow:
+	case fakeWorkerStuckOnce:
+		// Hangs on the first request ever made; later processes answer.
 		body = `#!/usr/bin/env python3
-import sys, json, time
+import sys, json, time, os
+flag = __file__ + ".stuck"
 print(json.dumps({"ready": True}), flush=True)
 for line in sys.stdin:
     line=line.strip()
     if not line: continue
     req=json.loads(line)
-    time.sleep(2)
-    print(json.dumps({"id": req.get("id",""), "ok": True, "text": "late"}), flush=True)
+    if not os.path.exists(flag):
+        open(flag, "w").close()
+        time.sleep(60)
+    print(json.dumps({"id": req.get("id",""), "ok": True, "text": "recovered"}), flush=True)
+`
+	case fakeWorkerSilent:
+		body = `#!/usr/bin/env python3
+import time
+time.sleep(60)
 `
 	case fakeWorkerNoise:
 		body = `#!/usr/bin/env python3
@@ -786,7 +827,6 @@ for line in sys.stdin:
 	if err := os.WriteFile(path, []byte(body), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	_ = runtime.GOOS
 	return path
 }
 

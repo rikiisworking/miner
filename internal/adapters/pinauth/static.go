@@ -1,26 +1,24 @@
+// Package pinauth provides PinAuth adapters.
 package pinauth
 
 import (
+	"crypto/sha256"
 	"crypto/subtle"
 )
 
-// Static verifies a PIN against a configured secret using constant-time compare.
+// Static verifies a PIN against one configured secret.
 type Static struct {
 	Secret string
 }
 
-// Verify implements ports.PinAuth.
+// Verify implements ports.PinAuth. An empty secret matches nothing.
+//
+// Hashing first gives both sides the same length, so neither the length nor the
+// content of the secret shows up in how long the comparison takes.
 func (s Static) Verify(pin string) bool {
 	if s.Secret == "" {
 		return false
 	}
-	// subtle.ConstantTimeCompare requires equal length; pad-compare via HMAC-style length check.
-	a := []byte(pin)
-	b := []byte(s.Secret)
-	if len(a) != len(b) {
-		// Still run a dummy compare to reduce trivial timing leak on length.
-		subtle.ConstantTimeCompare(b, b)
-		return false
-	}
-	return subtle.ConstantTimeCompare(a, b) == 1
+	got, want := sha256.Sum256([]byte(pin)), sha256.Sum256([]byte(s.Secret))
+	return subtle.ConstantTimeCompare(got[:], want[:]) == 1
 }

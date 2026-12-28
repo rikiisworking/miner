@@ -9,61 +9,59 @@ import (
 	"github.com/rikiisworking/miner/internal/app"
 )
 
-// handlePageText proposes sentence candidates from multi-sentence page paste (ticket 05).
-// Ephemeral only — does not write the durable queue.
-func (s *Server) handlePageText(c *fiber.Ctx) error {
-	pageText := c.FormValue("page_text")
-	cands, err := s.mining.ProposeSentences(pageText)
+// handleHome shows the two things to do next and how much has been mined.
+func (s *Server) handleHome(c *fiber.Ctx) error {
+	entries, err := s.mining.ListQueue()
 	if err != nil {
-		if errors.Is(err, app.ErrEmptyPage) {
-			return s.renderCandidatesErr(c, fiber.StatusBadRequest, "Enter page text to split into sentences.")
-		}
-		return s.renderUnexpected(c, err)
+		return err
 	}
-	return s.render(c, "sentence_candidates", map[string]any{
-		"Error":      "",
-		"Candidates": cands,
+	words := 0
+	for _, e := range entries {
+		words += len(e.Unknowns)
+	}
+	return s.render(c, "home", map[string]any{
+		"Demo":      s.demo,
+		"Sentences": len(entries),
+		"Words":     words,
 	})
 }
 
-// handleIngest runs photo OCR via MiningApp.IngestPage (ticket 06).
-// Multipart field "image". Image bytes are not saved to disk; discarded after return.
-// Reuses sentence_candidates partial (same pick → analyze pipeline as page-text).
+func (s *Server) handleCapture(c *fiber.Ctx) error {
+	return s.render(c, "capture", map[string]any{"Demo": s.demo})
+}
+
+// handleIngest runs photo OCR via MiningApp.IngestPage.
+// Multipart field "image". Image bytes are not saved; discarded after return.
+// Always answers in JSON for the capture script (candidates + regions).
 func (s *Server) handleIngest(c *fiber.Ctx) error {
-	// Reject before buffering a large body when single-flight is held.
 	if s.mining.IngestBusy() {
 		return s.renderIngestError(c, app.ErrIngestBusy)
 	}
 
 	fh, err := c.FormFile("image")
 	if err != nil || fh == nil {
-		return s.renderCandidatesErr(c, fiber.StatusBadRequest, "Choose an image of a novel page.")
+		return s.jsonError(c, fiber.StatusBadRequest, msgCaptureNeeded)
 	}
-	// Header size is a cheap pre-check; MiningApp still enforces MaxUploadBytes on bytes.
 	if fh.Size > app.MaxUploadBytes {
-		return s.renderCandidatesErr(c, fiber.StatusRequestEntityTooLarge, msgImageTooLarge)
+		return s.jsonError(c, fiber.StatusRequestEntityTooLarge, msgImageTooLarge)
 	}
 
 	f, err := fh.Open()
 	if err != nil {
-		return s.renderCandidatesErr(c, fiber.StatusBadRequest, "Could not read the uploaded image.")
+		return s.jsonError(c, fiber.StatusBadRequest, msgImageUnreadable)
 	}
 	defer f.Close()
 
-	// Cap read so a lying Content-Length cannot blow memory past product + 1.
 	image, err := io.ReadAll(io.LimitReader(f, int64(app.MaxUploadBytes)+1))
 	if err != nil {
-		return s.renderCandidatesErr(c, fiber.StatusBadRequest, "Could not read the uploaded image.")
+		return s.jsonError(c, fiber.StatusBadRequest, msgImageUnreadable)
 	}
 
 	ingested, err := s.mining.IngestPage(c.UserContext(), image)
 	if err != nil {
 		return s.renderIngestError(c, err)
 	}
-	return s.render(c, "sentence_candidates", map[string]any{
-		"Error":      "",
-		"Candidates": ingested.Candidates,
-	})
+	return s.respondIngestOK(c, ingested)
 }
 
 func (s *Server) handleAnalyze(c *fiber.Ctx) error {
@@ -71,12 +69,12 @@ func (s *Server) handleAnalyze(c *fiber.Ctx) error {
 	result, err := s.mining.AnalyzeSentence(sentence)
 	if err != nil {
 		status := fiber.StatusUnprocessableEntity
-		msg := "Analysis failed. The sentence could not be tokenized. Edit the text and try again."
+		msg := "Could not analyze this sentence. Go back and pick another."
 		if errors.Is(err, app.ErrEmptySentence) {
-			msg = "Enter a sentence to analyze."
+			msg = "Pick a sentence to analyze."
 			status = fiber.StatusBadRequest
 		} else if !errors.Is(err, app.ErrAnalyze) {
-			return s.renderUnexpected(c, err)
+			return err
 		}
 		c.Status(status)
 		return s.render(c, "analyze_result", map[string]any{
@@ -115,7 +113,7 @@ func (s *Server) handleAddUnknown(c *fiber.Ctx) error {
 			msg = "Queue entry not found. Analyze again."
 			status = fiber.StatusNotFound
 		default:
-			return s.renderUnexpected(c, err)
+			return err
 		}
 		c.Status(status)
 		return s.render(c, "unknown_feedback", map[string]any{
@@ -123,7 +121,6 @@ func (s *Server) handleAddUnknown(c *fiber.Ctx) error {
 		})
 	}
 
-	// Template only uses Error / EntryID / Surface / Duplicate.
 	return s.render(c, "unknown_feedback", map[string]any{
 		"Error":     "",
 		"EntryID":   res.EntryID,

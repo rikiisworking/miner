@@ -1,0 +1,41 @@
+{{define "capture"}}<!DOCTYPE html>
+<html lang="en">
+<head>
+  {{template "head" "Read a page · miner"}}
+  <meta name="htmx-config" content='{"includeIndicatorStyles":false,"allowEval":false,"responseHandling":[{"code":"204","swap":false},{"code":"[23]..","swap":true},{"code":"[45]..","swap":true,"error":true}]}'>
+  <script src="/static/htmx.min.js" defer></script>
+  <script src="/static/camera.js" defer></script>
+</head>
+<body class="capture-body">
+<div class="stage" data-testid="capture-page" data-mode="live"{{if .Demo}} data-demo{{end}}>
+  <div class="topbar">
+    <button type="button" class="textbtn" data-testid="capture-back">Back</button>
+    <p class="hint" data-testid="capture-hint" hidden>Tap a sentence</p>
+  </div>
+  <div class="viewport">
+    <video data-testid="camera-video" autoplay playsinline muted hidden></video>
+    <div class="frame" data-testid="page-frame" hidden>
+      <img data-testid="freeze-image" alt="The page you photographed">
+      <div data-testid="sentence-boxes"></div>
+    </div>
+    <div class="chips" data-testid="sentence-chips" hidden></div>
+    <p class="notice alert" data-testid="camera-error" role="alert" hidden></p>
+    <p class="status" data-testid="capture-status" role="status" hidden></p>
+    <div class="controls" data-testid="capture-controls">
+      <label class="pick">
+        Choose photo
+        <input class="visually-hidden" type="file" accept="image/*" data-testid="photo-input">
+      </label>
+      <button type="button" class="shutter" data-testid="camera-shutter" aria-label="Take photo" hidden></button>
+    </div>
+  </div>
+</div>
+
+<dialog class="sheet" data-testid="sentence-detail" aria-label="Sentence">
+  <div class="sheet-bar">
+    <button type="button" class="textbtn" data-testid="detail-back">Done</button>
+  </div>
+  <div class="sheet-body" id="analyze-result" data-testid="analyze-result"></div>
+</dialog>
+</body>
+</html>{{end}}

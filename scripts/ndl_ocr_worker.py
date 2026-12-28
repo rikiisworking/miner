@@ -3,7 +3,8 @@
 
 Protocol (line-oriented JSON on stdin/stdout):
   → {"id":"1","image_path":"/path/to.png"}
-  ← {"id":"1","ok":true,"text":"..."}
+  ← {"id":"1","ok":true,"text":"...","img_width":1080,"img_height":1520,
+     "lines":[{"text":"...","x":0,"y":0,"w":0,"h":0}]}
   ← {"id":"1","ok":false,"error":"..."}
 
 On startup, after models load:
@@ -113,15 +114,17 @@ def _load_engine(src: Path):
     }
 
 
-def _recognize(engine, image_path: str) -> str:
-    from PIL import Image
+def _recognize(engine, image_path: str) -> dict:
+    from PIL import Image, ImageOps
     import numpy as np
 
     path = Path(image_path)
     if not path.is_file():
         raise FileNotFoundError(f"image not found: {image_path}")
 
-    pil_image = Image.open(path).convert("RGB")
+    # Phones store photos sideways and record the rotation in EXIF. Browsers apply
+    # it when displaying, so apply it here too or the line boxes will not match.
+    pil_image = ImageOps.exif_transpose(Image.open(path)).convert("RGB")
     img = np.array(pil_image)
     out_dir = tempfile.mkdtemp(prefix="miner-ndl-")
     try:
@@ -153,7 +156,30 @@ def _recognize(engine, image_path: str) -> str:
     text = result.get("text") or ""
     if not isinstance(text, str):
         text = str(text)
-    return text.strip()
+
+    lines = []
+    for ln in result.get("text_layer_lines") or []:
+        if not isinstance(ln, dict):
+            continue
+        t = ln.get("text") or ""
+        if not isinstance(t, str):
+            t = str(t)
+        lines.append(
+            {
+                "text": t,
+                "x": int(ln.get("x") or 0),
+                "y": int(ln.get("y") or 0),
+                "w": int(ln.get("width") or 0),
+                "h": int(ln.get("height") or 0),
+            }
+        )
+
+    return {
+        "text": text.strip(),
+        "lines": lines,
+        "img_width": int(result.get("img_width") or img.shape[1]),
+        "img_height": int(result.get("img_height") or img.shape[0]),
+    }
 
 
 def _emit(obj: dict) -> None:
@@ -187,8 +213,17 @@ def main() -> int:
             if not image_path or not isinstance(image_path, str):
                 _emit({"id": req_id, "ok": False, "error": "image_path required"})
                 continue
-            text = _recognize(engine, image_path)
-            _emit({"id": req_id, "ok": True, "text": text})
+            out = _recognize(engine, image_path)
+            _emit(
+                {
+                    "id": req_id,
+                    "ok": True,
+                    "text": out["text"],
+                    "lines": out["lines"],
+                    "img_width": out["img_width"],
+                    "img_height": out["img_height"],
+                }
+            )
         except Exception as exc:  # noqa: BLE001 — per-request isolation
             _emit(
                 {

@@ -1,0 +1,29 @@
+{{define "home"}}<!DOCTYPE html>
+<html lang="en">
+<head>{{template "head" "miner"}}</head>
+<body>
+<main class="screen" data-testid="app-home">
+  {{template "brand"}}
+  <div class="motto" lang="ja" title="Pick up the words you don’t know, sentence and all.">
+    <p>知らない<mark>言葉</mark>を、<br>文ごと拾う。</p>
+  </div>
+  {{if .Words}}
+  <p class="tally muted" data-testid="home-tally">
+    <strong>{{.Words}}</strong> {{plural .Words "word" "words"}} saved from
+    <strong>{{.Sentences}}</strong> {{plural .Sentences "sentence" "sentences"}}
+  </p>
+  {{end}}
+  <div class="stack">
+    {{if .Demo}}
+    <a class="btn btn-primary" href="/capture?sample" data-testid="open-sample">Open the sample page</a>
+    <a class="btn btn-secondary" href="/queue" data-testid="nav-queue">Saved words</a>
+    <p class="muted" data-testid="demo-note">This is the demo. It reads one page, the opening of Sōseki’s <i>Kokoro</i>, and forgets everything when it stops.</p>
+    {{else}}
+    <a class="btn btn-primary" href="/capture" data-testid="take-photo">Photograph a page</a>
+    <a class="btn btn-secondary" href="/queue" data-testid="nav-queue">Saved words</a>
+    <a class="btn" href="/capture?sample" data-testid="open-sample">Try a sample page</a>
+    {{end}}
+  </div>
+</main>
+</body>
+</html>{{end}}

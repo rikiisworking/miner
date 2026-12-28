@@ -1,12 +1,14 @@
 package httpapi
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"html/template"
 	"io/fs"
+	"log/slog"
+	"net"
 	"net/http"
-	"sync"
 	"time"
 
 	"github.com/gofiber/fiber/v2"
@@ -31,6 +33,13 @@ const (
 	// Session lives in memory until process restart; cookie max-age is long so a
 	// long-running home server does not force re-PIN mid-session (CONTEXT).
 	sessionExpiration = 365 * 24 * time.Hour
+
+	shutdownGrace = 3 * time.Second
+
+	// Everything the page needs is served by this process. blob: is the captured
+	// photo, which never gets a URL on the server.
+	contentSecurityPolicy = "default-src 'self'; img-src 'self' blob:; " +
+		"object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
 )
 
 // Server is the Fiber HTTP adapter over MiningApp.
@@ -39,10 +48,9 @@ type Server struct {
 	fiber     *fiber.App
 	store     *session.Store
 	templates *template.Template
-	addr      string
-
-	unlockMu    sync.Mutex
-	unlockFails map[string][]time.Time
+	log       *slog.Logger
+	demo      bool
+	unlocks   *failLimiter
 }
 
 // Config wires the HTTP adapter.
@@ -50,7 +58,11 @@ type Config struct {
 	MiningApp *app.MiningApp
 	// WebFS root must contain templates/*.html and static/ (e.g. htmx.min.js).
 	WebFS fs.FS
-	Addr  string
+	// Logger receives failures the client only sees as a generic message.
+	// Nil → slog.Default().
+	Logger *slog.Logger
+	// Demo offers only the bundled sample page, for engines that can read no other.
+	Demo bool
 }
 
 // New builds a Fiber app with PIN gate and analyze routes.
@@ -61,12 +73,12 @@ func New(cfg Config) (*Server, error) {
 	if cfg.WebFS == nil {
 		return nil, errors.New("WebFS is required")
 	}
-	addr := cfg.Addr
-	if addr == "" {
-		addr = ":8080"
+	logger := cfg.Logger
+	if logger == nil {
+		logger = slog.Default()
 	}
 
-	tmpl, err := template.ParseFS(cfg.WebFS, "templates/*.html")
+	tmpl, err := template.New("").Funcs(templateFuncs).ParseFS(cfg.WebFS, "templates/*.html")
 	if err != nil {
 		return nil, fmt.Errorf("parse templates: %w", err)
 	}
@@ -85,11 +97,12 @@ func New(cfg Config) (*Server, error) {
 	})
 
 	s := &Server{
-		mining:      cfg.MiningApp,
-		store:       sess,
-		templates:   tmpl,
-		addr:        addr,
-		unlockFails: map[string][]time.Time{},
+		mining:    cfg.MiningApp,
+		store:     sess,
+		templates: tmpl,
+		log:       logger,
+		demo:      cfg.Demo,
+		unlocks:   newFailLimiter(unlockWindow, unlockMaxFails),
 	}
 
 	// BodyLimit must allow product MaxUploadBytes images plus multipart framing.
@@ -103,6 +116,7 @@ func New(cfg Config) (*Server, error) {
 	f.Use(recover.New(recover.Config{
 		EnableStackTrace: false,
 	}))
+	f.Use(securityHeaders)
 
 	staticFS, err := fs.Sub(cfg.WebFS, "static")
 	if err != nil {
@@ -116,7 +130,7 @@ func New(cfg Config) (*Server, error) {
 	f.Get("/", s.handleIndex)
 	f.Post("/unlock", s.handleUnlock)
 	f.Get("/home", s.requireAuth, s.handleHome)
-	f.Post("/page-text", s.requireAuth, s.handlePageText)
+	f.Get("/capture", s.requireAuth, s.handleCapture)
 	f.Post("/ingest", s.requireAuth, s.handleIngest)
 	f.Post("/analyze", s.requireAuth, s.handleAnalyze)
 	f.Post("/unknowns", s.requireAuth, s.handleAddUnknown)
@@ -131,60 +145,48 @@ func New(cfg Config) (*Server, error) {
 // App exposes the underlying Fiber app (tests).
 func (s *Server) App() *fiber.App { return s.fiber }
 
-// Listen starts the HTTP server (blocking).
-func (s *Server) Listen() error {
-	return s.fiber.Listen(s.addr)
+// Serve answers requests on ln until Shutdown.
+func (s *Server) Serve(ln net.Listener) error {
+	return s.fiber.Listener(ln)
 }
 
-// Shutdown stops the server.
+// Shutdown stops accepting connections and gives requests in flight a moment to
+// finish. Browsers hold spare connections open without ever using them, so
+// running out of time is normal and not an error.
 func (s *Server) Shutdown() error {
-	return s.fiber.Shutdown()
+	err := s.fiber.ShutdownWithTimeout(shutdownGrace)
+	if errors.Is(err, context.DeadlineExceeded) {
+		return nil
+	}
+	return err
 }
 
-// errorHandler maps framework errors (e.g. BodyLimit 413) to HTMX-friendly HTML.
+func securityHeaders(c *fiber.Ctx) error {
+	c.Set("Content-Security-Policy", contentSecurityPolicy)
+	c.Set("X-Content-Type-Options", "nosniff")
+	c.Set("Referrer-Policy", "no-referrer")
+	return c.Next()
+}
+
+// errorHandler answers errors no handler dealt with: framework errors such as an
+// oversized body, and unexpected failures. Details go to the log, not the client.
 func (s *Server) errorHandler(c *fiber.Ctx, err error) error {
 	code := fiber.StatusInternalServerError
 	var fe *fiber.Error
 	if errors.As(err, &fe) {
 		code = fe.Code
 	}
+	if code >= fiber.StatusInternalServerError {
+		s.log.Error("request failed", "method", c.Method(), "path", c.Path(), "err", err)
+	}
 	if code == fiber.StatusRequestEntityTooLarge {
-		return s.renderCandidatesErr(c, code, msgImageTooLarge)
+		return s.jsonError(c, code, msgImageTooLarge) // only /ingest takes large bodies
 	}
 	if c.Get("HX-Request") == "true" {
-		return s.renderHTMXError(c, code, "Something went wrong. Try again.")
+		return s.renderHTMXError(c, code, msgGenericError)
 	}
-	return c.Status(code).SendString(err.Error())
-}
-
-func (s *Server) unlockAllowed(ip string) bool {
-	s.unlockMu.Lock()
-	defer s.unlockMu.Unlock()
-	now := time.Now()
-	cutoff := now.Add(-unlockWindow)
-	hits := s.unlockFails[ip]
-	kept := hits[:0]
-	for _, t := range hits {
-		if t.After(cutoff) {
-			kept = append(kept, t)
-		}
+	if wantsJSON(c) {
+		return s.jsonError(c, code, msgGenericError)
 	}
-	if len(kept) == 0 {
-		delete(s.unlockFails, ip)
-	} else {
-		s.unlockFails[ip] = kept
-	}
-	return len(kept) < unlockMaxFails
-}
-
-func (s *Server) recordUnlockFail(ip string) {
-	s.unlockMu.Lock()
-	defer s.unlockMu.Unlock()
-	s.unlockFails[ip] = append(s.unlockFails[ip], time.Now())
-}
-
-func (s *Server) clearUnlockFails(ip string) {
-	s.unlockMu.Lock()
-	defer s.unlockMu.Unlock()
-	delete(s.unlockFails, ip)
+	return c.Status(code).SendString(msgGenericError)
 }

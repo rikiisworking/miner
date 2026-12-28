@@ -1,4 +1,5 @@
-.PHONY: test test-unit test-e2e run run-tunnel build lint ocr-install ocr-env ocr-contract
+.DEFAULT_GOAL := help
+.PHONY: help demo run run-tunnel build test test-unit test-e2e lint screenshots ocr-install ocr-env ocr-contract
 
 # GNU make (Linux + macOS Xcode/Homebrew). Repo-local NDLOCR-Lite install.
 # Override with MINER_NDL_* env. Paths work on macOS (spaces in CURDIR quoted in recipes).
@@ -14,43 +15,48 @@ OCR_ENV = \
 	MINER_NDL_PYTHON=$${MINER_NDL_PYTHON:-$(NDL_PYTHON)} \
 	MINER_NDL_WORKER=$${MINER_NDL_WORKER:-$(NDL_WORKER)}
 
-# Full automated suite (L1 + L2 + L3). Single entrypoint for ticket gates.
-# Does not require NDLOCR-Lite (uses ocr.Static).
-test:
-	go test ./... -count=1 -timeout 120s
+help: ## Show this list
+	@awk -F ':.*## ' '/^[a-z0-9-]+:.*## / { printf "  %-14s %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
 
-test-unit:
-	go test ./internal/... -count=1
+demo: ## Run with the bundled sample page; no OCR or PIN to set up
+	go run ./cmd/miner -demo
 
-test-e2e:
+test: ## Unit, HTTP, and browser tests; needs no OCR install
+	go test ./... -count=1 -timeout 180s
+
+test-unit: ## Everything except the browser tests
+	go test ./cmd/... ./internal/... -count=1
+
+test-e2e: ## Browser tests only
 	go test ./e2e/... -count=1 -timeout 120s
 
-# Clone NDLOCR-Lite + Python venv + requirements-ocr.txt into .deps/ (idempotent).
-ocr-install:
+screenshots: ## Retake the README images from the running app
+	MINER_SCREENSHOTS=$(CURDIR)/docs/images go test ./e2e -run TestScreenshots -count=1
+
+ocr-install: ## Install the OCR engine into .deps/ (safe to repeat)
 	@chmod +x scripts/install_ndlocr.sh
 	./scripts/install_ndlocr.sh
 
-# Print export lines for the current install path (no install).
-ocr-env:
+ocr-env: ## Print the OCR settings in effect
 	@echo "export MINER_NDL_ROOT='$${MINER_NDL_ROOT:-$(NDL_ROOT)}'"
 	@echo "export MINER_NDL_PYTHON='$${MINER_NDL_PYTHON:-$(NDL_PYTHON)}'"
 	@echo "export MINER_NDL_WORKER='$${MINER_NDL_WORKER:-$(NDL_WORKER)}'"
 
-# Real NDLOCR-Lite contract (uses MINER_NDL_* or .deps defaults).
-ocr-contract:
+ocr-contract: ## Test the real OCR engine against the page images
 	@root="$${MINER_NDL_ROOT:-$(NDL_ROOT)}"; \
 	py="$${MINER_NDL_PYTHON:-$(NDL_PYTHON)}"; \
 	test -f "$$root/src/ocr.py" || (echo "OCR not installed. Run: make ocr-install"; exit 1); \
 	test -f "$$py" || (echo "OCR venv missing. Run: make ocr-install"; exit 1); \
 	$(OCR_ENV) MINER_OCR_CONTRACT=1 go test ./internal/adapters/ocr/ -run Contract -count=1 -timeout 15m -v
 
-lint:
+lint: ## Static analysis
+	@test -z "$$(gofmt -l .)" || (gofmt -l .; echo "run: gofmt -w ."; exit 1)
 	go vet ./...
 	staticcheck ./...
 	ineffassign ./...
 	deadcode -test ./...
 
-build:
+build: ## Build bin/miner
 	go build -o bin/miner ./cmd/miner
 
 # Shared preflight for run / run-tunnel (PIN via env or .env + OCR install).
@@ -72,14 +78,14 @@ endef
 
 # Dev: set MINER_PIN in .env (or export). OCR: make ocr-install (or set MINER_NDL_*).
 # Listens on :8080 (all interfaces) by default. Phone on same LAN: http://<pc-ip>:8080
-run: build
+run: build ## Run on the home network
 	$(RUN_PREFLIGHT)
 	$(OCR_ENV) ./bin/miner
 
 # HTTPS via free Cloudflare quick tunnel (trycloudflare.com). Needs cloudflared.
 # Use for iPhone Safari camera (secure context). Public URL until Ctrl+C — PIN only.
 # Default bind: 127.0.0.1:8080 (override with MINER_ADDR if you also want LAN HTTP).
-run-tunnel: build
+run-tunnel: build ## Run behind a temporary public HTTPS address
 	$(RUN_PREFLIGHT)
 	@command -v cloudflared >/dev/null 2>&1 || ( \
 		echo "cloudflared not found. Install: brew install cloudflared"; \

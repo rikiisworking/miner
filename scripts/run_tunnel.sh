@@ -78,7 +78,8 @@ echo "Starting miner on ${MINER_ADDR} (tunnel target ${LOCAL_URL})"
 miner_pid=$!
 
 ready=0
-for _ in $(seq 1 75); do
+# Loading the OCR models can take a while on a slow machine (up to two minutes).
+for _ in $(seq 1 600); do
   if ! kill -0 "$miner_pid" 2>/dev/null; then
     echo "miner exited before becoming ready" >&2
     exit 1

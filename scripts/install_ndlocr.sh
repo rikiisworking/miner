@@ -126,16 +126,20 @@ EOF
 create_venv_uv() {
   local ver
   local last_err=""
+  local err_file
+  err_file="$(mktemp)"
   for ver in $(python_candidates); do
     log "creating venv with uv (Python $ver) for $OS_NAME/$ARCH_NAME"
-    if uv venv "$NDL_ROOT/.venv" --python "$ver" 2>/tmp/miner-ocr-uv-venv.err; then
+    if uv venv "$NDL_ROOT/.venv" --python "$ver" 2>"$err_file"; then
+      rm -f "$err_file"
       log "venv ready: Python $ver"
       return 0
     fi
-    last_err="$(cat /tmp/miner-ocr-uv-venv.err 2>/dev/null || true)"
+    last_err="$(cat "$err_file")"
     log "uv could not create Python $ver venv; trying next…"
     rm -rf "$NDL_ROOT/.venv"
   done
+  rm -f "$err_file"
   printf '%s\n' "$last_err" >&2
   unsupported_python_hint
   exit 1

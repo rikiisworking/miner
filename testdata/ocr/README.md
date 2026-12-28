@@ -1,13 +1,10 @@
-# OCR fixtures (ticket 06+)
+# OCR fixtures
 
 Synthetic **page-image** cases for local OCR ingest. Primary material = novel prose; non-novel is best-effort.
 
-| Layer | How these are used |
-|-------|--------------------|
-| **L1** MiningApp | Real `ocr.NDL` (NDLOCR-Lite) + fixture images (size/busy still pure rules). |
-| **L2** HTTP | Multipart upload of fixture images (`02_multi_sentence`, `19_not_an_image`, oversize buffer). |
-| **L3** UI | File-input journey with happy image + non-image error fixture. |
-| **Adapter contract** (optional) | `MINER_OCR_CONTRACT=1`: suites by tag — happy, vertical, blur, brightness, font, thickness, colour — vs `expected_text` / `min_overlap`. Known-weak IDs soft-log only. |
+The real engine runs against them in the contract tests (`make ocr-contract`), which
+compare its text with `expected_text` using each case’s `min_overlap`. Known-weak cases
+only log. The everyday tests use the manifest and a few of the images, but no OCR.
 
 ## Layout
 
@@ -136,14 +133,5 @@ c := m.Must("01_single_sentence")
 b, err := c.Bytes()
 ```
 
-Contract tests (real engine) skip unless `MINER_OCR_CONTRACT=1`:
-
-```bash
-export MINER_OCR_CONTRACT=1
-export MINER_NDL_ROOT=~/src/ndlocr-lite
-export MINER_NDL_PYTHON=~/src/ndlocr-lite/.venv/bin/python
-export MINER_NDL_WORKER=$PWD/scripts/ndl_ocr_worker.py
-go test ./internal/adapters/ocr/ -run 'Contract' -count=1 -timeout 15m -v
-```
-
-Soft (log-only) under NDLOCR-Lite: strong tilt+blur compounds, mixed lighting extremes — see `contractSoftIDs` in `ndl_test.go`.
+Cases that are allowed to fail (strong tilt with blur, extreme mixed lighting) are listed
+in `contractSoftIDs` in `internal/adapters/ocr/ndl_test.go`.
